@@ -96,15 +96,15 @@ section.act{display:block}
     <div id="pasteOut"></div>
   </div>
   <div class="h2"><h2>Signale</h2><span id="sigCount">–</span></div>
-  <div id="sigList"><div class="empty">Noch keine Signale. Der Tracker scannt automatisch Krypto-News, Aktien-News und DexScreener.</div></div>
-  <div class="h2"><h2>Hype-Radar</h2><span>DexScreener-Boosts, nach 5-Min-Anstieg</span></div>
+  <div id="sigList"><div class="empty">Noch keine Signale. Der Tracker scannt automatisch X-Accounts, Krypto-News, Aktien-News und DexScreener.</div></div>
+  <div class="h2"><h2>Hype-Radar</h2><span>DexScreener-Boosts auf FOMO-Ketten</span></div>
   <div id="hypeList"><div class="empty">Lädt…</div></div>
 </section>
 
 <section id="t-news">
   <div class="h2"><h2>News-Feed</h2><span id="newsCount">–</span></div>
   <div class="row" style="margin-bottom:12px">
-    <select class="btn sm" id="fNews"><option value="all">Alle</option><option value="bull">Nur bullish</option><option value="bear">Nur bearish</option><option value="match">Nur Watchlist</option></select>
+    <select class="btn sm" id="fNews"><option value="all">Alle</option><option value="bull">Nur bullish</option><option value="bear">Nur bearish</option><option value="x">Nur X/Twitter</option><option value="match">Nur Watchlist</option></select>
   </div>
   <div id="newsList"><div class="empty">Lädt…</div></div>
 </section>
@@ -160,7 +160,7 @@ const DEF={
     {id:'m-wif',type:'meme',sym:'WIF',name:'dogwifhat',chain:'solana',addr:'EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm'},
     {id:'s-TSLA',type:'stock',sym:'TSLA',name:'Tesla'}
   ],
-  set:{interval:60,minScore:3,minMove:3,window:15,minLiq:20000,early:true,hype:true,sound:true,finnhub:'',claude:''}
+  set:{interval:60,minScore:3,minMove:3,window:15,minLiq:20000,early:true,hype:true,sound:true,viral:2,accounts:'blknoiz06, MustStopMurad, frankdegods, notthreadguy, gainzy222, CryptoKaleo, ZssBecker, theunipcs, orangie, cobie',finnhub:'',claude:''}
 };
 let S;
 try{S=JSON.parse(localStorage.getItem(KEY))||DEF}catch(e){S=DEF}
@@ -180,6 +180,8 @@ const fmtK=v=>v==null?'–':v>=1e6?'$'+(v/1e6).toFixed(1)+' Mio':v>=1e3?'$'+(v/1
 async function getText(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);return r.text()}
 const plain=html=>{try{return new DOMParser().parseFromString(String(html||''),'text/html').body.textContent||''}catch(e){return ''}};
 const getJSON=async u=>JSON.parse(await getText(u));
+const FOMO_CHAINS=['solana','base','bsc','monad'];// Ketten, die FOMO handelt
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 /* ---------- FOMO-Links ---------- */
 const fomoToken=(chain,addr)=>`https://fomo.family/tokens/${encodeURIComponent(chain)}/${encodeURIComponent(addr)}`;
@@ -210,6 +212,7 @@ function matchWatch(t){
   }
   return out;
 }
+const addrsIn=t=>[...new Set((t.match(/\b(0x[a-fA-F0-9]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})\b/g)||[]))];
 const cashtags=t=>[...new Set([...t.matchAll(/\$([A-Za-z][A-Za-z0-9]{1,9})\b/g)].map(m=>m[1].toUpperCase()))];
 
 async function claudeRate(items){
@@ -229,7 +232,7 @@ async function claudeRate(items){
 function analyze(n){
   const t=n.title+' '+n.text;const L=lexScore(t);
   n.score=L.score;n.why=L.hits.length?'Stichworte: '+L.hits.slice(0,5).join(', '):'';
-  n.matches=matchWatch(t).map(w=>w.id);n.tags=cashtags(t);
+  n.matches=matchWatch(t).map(w=>w.id);n.tags=cashtags(t);n.addrs=n.tweet?addrsIn(t):[];
   return n;
 }
 
@@ -248,6 +251,21 @@ async function rss(url,src){
   if(j.status!=='ok')throw new Error(j.message||'Feed-Fehler');
   return (j.items||[]).map(it=>({id:it.link||it.title,src,title:plain(it.title).trim(),text:plain(it.description).trim().slice(0,400),url:it.link||'',time:Date.parse(String(it.pubDate||'').replace(' ','T')+'Z')||Date.now()}));
 }
+const accounts=()=>String(S.set.accounts||'').split(/[\s,;]+/).map(a=>a.replace(/^@/,'').trim()).filter(a=>/^[A-Za-z0-9_]{1,15}$/.test(a)).slice(0,25);
+async function fetchTweets(){
+  const out=[];
+  for(const u of accounts()){
+    for(const host of ['nitter.net','xcancel.com']){
+      try{
+        const items=await rss(`https://${host}/${u}/rss`,'X · @'+u);
+        for(const it of items){it.tweet=true;it.user=u;it.title=(it.text||it.title).slice(0,280);it.text='';it.url=it.url.replace(/^https:\/\/[^/]+\//,'https://x.com/').replace(/#m$/,'')}
+        out.push(...items);break;
+      }catch(e){}
+    }
+    await sleep(350);
+  }
+  return out;
+}
 let lastNews=0;
 async function fetchNews(){
   if(Date.now()-lastNews<24e4)return [];
@@ -260,6 +278,7 @@ async function fetchNews(){
       jobs.push(getJSON(`https://finnhub.io/api/v1/company-news?symbol=${w.sym}&from=${d(fr)}&to=${d(to)}&token=${S.set.finnhub}`).then(a=>(a||[]).slice(0,10).map(x=>({id:x.url,src:'Finnhub · '+x.source,title:x.headline,text:x.summary||'',url:x.url,time:x.datetime*1000}))));
     }
   }
+  jobs.push(fetchTweets());
   const res=await Promise.allSettled(jobs);
   return res.flatMap(r=>r.status==='fulfilled'?r.value:[]);
 }
@@ -295,7 +314,7 @@ let hype=[];
 async function fetchHype(){
   if(!S.set.hype){hype=[];return}
   const b=await getJSON('https://api.dexscreener.com/token-boosts/latest/v1');
-  const sel=(b||[]).filter(x=>['solana','base','bsc'].includes(x.chainId));
+  const sel=(b||[]).filter(x=>FOMO_CHAINS.includes(x.chainId));
   const groups={};for(const x of sel){(groups[x.chainId]=groups[x.chainId]||new Set()).add(x.tokenAddress)}
   const out=[];
   await Promise.allSettled(Object.entries(groups).map(async([c,set])=>{
@@ -310,10 +329,21 @@ async function resolveTag(sym){
   if(sym in tagCache)return tagCache[sym];
   try{
     const j=await getJSON('https://api.dexscreener.com/latest/dex/search?q='+encodeURIComponent(sym));
-    const c=(j.pairs||[]).filter(p=>['solana','base','bsc'].includes(p.chainId)&&p.baseToken.symbol.toUpperCase()===sym&&(p.liquidity?.usd||0)>=S.set.minLiq).sort((a,b)=>(b.liquidity?.usd||0)-(a.liquidity?.usd||0))[0];
+    const c=(j.pairs||[]).filter(p=>FOMO_CHAINS.includes(p.chainId)&&p.baseToken.symbol.toUpperCase()===sym&&(p.liquidity?.usd||0)>=S.set.minLiq).sort((a,b)=>(b.liquidity?.usd||0)-(a.liquidity?.usd||0))[0];
     tagCache[sym]=c?{chain:c.chainId,addr:c.baseToken.address,sym,name:c.baseToken.name,p:+c.priceUsd,ch5:c.priceChange?.m5,ch1:c.priceChange?.h1,liq:c.liquidity?.usd,mc:c.marketCap||c.fdv}:null;
   }catch(e){tagCache[sym]=null}
   return tagCache[sym];
+}
+
+const addrCache={};
+async function resolveAddr(a){
+  if(a in addrCache)return addrCache[a];
+  try{
+    const j=await getJSON('https://api.dexscreener.com/latest/dex/search?q='+encodeURIComponent(a));
+    const c=(j.pairs||[]).filter(p=>FOMO_CHAINS.includes(p.chainId)&&p.baseToken.address.toLowerCase()===a.toLowerCase()&&(p.liquidity?.usd||0)>=S.set.minLiq).sort((x,y)=>(y.liquidity?.usd||0)-(x.liquidity?.usd||0))[0];
+    addrCache[a]=c?{chain:c.chainId,addr:c.baseToken.address,sym:c.baseToken.symbol.toUpperCase(),name:c.baseToken.name,p:+c.priceUsd,ch5:c.priceChange?.m5,ch1:c.priceChange?.h1,liq:c.liquidity?.usd,mc:c.marketCap||c.fdv,url:c.url}:null;
+  }catch(e){addrCache[a]=null}
+  return addrCache[a];
 }
 
 /* ---------- Alarme ---------- */
@@ -325,7 +355,7 @@ function alertSig(s){
   beep();try{navigator.vibrate&&navigator.vibrate([200,100,200])}catch(e){}
   unread++;$('nb').hidden=false;$('nb').textContent=unread;document.title=`(${unread}) Newsjäger`;
   try{if('Notification' in window&&Notification.permission==='granted'){
-    const n=new Notification((s.hot?'Steigt: ':'Frühsignal: ')+s.sym+' '+pct(s.move),{body:s.title.slice(0,140),tag:k});
+    const n=new Notification((s.buzz>=S.set.viral?'Viral auf X: ':s.hot?'Steigt: ':'Frühsignal: ')+s.sym+' '+pct(s.move),{body:s.title.slice(0,140),tag:k});
     n.onclick=()=>{window.focus();window.open(s.buy,'_blank')};
   }}catch(e){}
 }
@@ -349,21 +379,30 @@ async function scan(){
 }
 async function buildSignals(){
   const out=[];const recent=Date.now()-3*36e5;
+  // Buzz: wie viele verschiedene X-Accounts nennen denselben Coin in den letzten 3 Std
+  const buzz={};
+  for(const n of news)if(n.tweet&&n.time>=recent)for(const k of [...n.tags,...n.addrs,...n.matches]){(buzz[k]=buzz[k]||new Set()).add(n.user)}
+  const bz=k=>buzz[k]?buzz[k].size:0;
+  const mk=(n,key,sym,mv,b,buy,label,extra)=>{const hot=mv!=null&&(mv>=S.set.minMove||(b>=S.set.viral&&mv>0));return Object.assign({key,hot,sym,move:mv,buzz:b,title:n.title,url:n.url,src:n.src,time:n.time,score:n.score,why:n.why,buy,label},extra)};
   for(const n of news){
-    if(n.time<recent||n.score<S.set.minScore)continue;
+    if(n.time<recent)continue;
+    if(n.tweet?n.score<0:n.score<S.set.minScore)continue;
     for(const id of n.matches){const w=S.watch.find(x=>x.id===id);if(!w)continue;
-      const mv=momentum(w);const hot=mv!=null&&mv>=S.set.minMove;
-      out.push({key:n.id+'|'+id,hot,sym:w.sym,move:mv,title:n.title,url:n.url,src:n.src,time:n.time,score:n.score,why:n.why,buy:buyLink(w),label:buyLabel(w),w,live:live[w.id]});
+      out.push(mk(n,n.id+'|'+id,w.sym,momentum(w),bz(id),buyLink(w),buyLabel(w),{w,live:live[w.id]}));
     }
     for(const t of n.tags){if(S.watch.some(w=>w.sym===t))continue;
-      const r=await resolveTag(t);if(!r)continue;const mv=best(r.ch5,r.ch1!=null?r.ch1/2:null);
-      out.push({key:n.id+'|'+t,hot:mv!=null&&mv>=S.set.minMove,sym:t,move:mv,title:n.title,url:n.url,src:n.src,time:n.time,score:n.score,why:n.why,buy:fomoToken(r.chain,r.addr),label:'Bei FOMO kaufen',addr:r.addr,live:r,neu:true});
+      const r=await resolveTag(t);if(!r)continue;
+      out.push(mk(n,n.id+'|'+t,t,best(r.ch5,r.ch1!=null?r.ch1/2:null),bz(t),fomoToken(r.chain,r.addr),'Bei FOMO kaufen',{addr:r.addr,live:r,neu:true}));
+    }
+    for(const a of n.addrs){if(S.watch.some(w=>w.addr===a))continue;
+      const r=await resolveAddr(a);if(!r)continue;
+      out.push(mk(n,n.id+'|'+a,r.sym,best(r.ch5,r.ch1!=null?r.ch1/2:null),Math.max(bz(a),bz(r.sym)),fomoToken(r.chain,r.addr),'Bei FOMO kaufen',{addr:r.addr,live:r,neu:true}));
     }
   }
-  for(const h of hype)if((h.ch5||0)>=S.set.minMove*2)out.push({key:'hype|'+h.addr+'|'+Math.floor(Date.now()/9e5),hot:true,sym:h.sym,move:h.ch5,title:`Starker Anstieg in 5 Min auf DexScreener (beworbener Token: ${h.name})`,url:h.url,src:'Hype-Radar',time:Date.now(),score:0,why:'Kein News-Bezug – reines Momentum',buy:fomoToken(h.chain,h.addr),label:'Bei FOMO kaufen',addr:h.addr,live:h,neu:true});
+  for(const h of hype)if((h.ch5||0)>=S.set.minMove*2)out.push({key:'hype|'+h.addr+'|'+Math.floor(Date.now()/9e5),hot:true,sym:h.sym,move:h.ch5,buzz:0,title:`Starker Anstieg in 5 Min auf DexScreener (beworbener Token: ${h.name})`,url:h.url,src:'Hype-Radar',time:Date.now(),score:0,why:'Kein News-Bezug – reines Momentum',buy:fomoToken(h.chain,h.addr),label:'Bei FOMO kaufen',addr:h.addr,live:h,neu:true});
   const uniq={};for(const s of out)uniq[s.key]=s;
-  signals=Object.values(uniq).sort((a,b)=>(b.hot-a.hot)||(b.time-a.time)).slice(0,40);
-  for(const s of signals)if(s.hot||S.set.early)alertSig(s);
+  signals=Object.values(uniq).sort((a,b)=>(b.hot-a.hot)||((b.buzz||0)-(a.buzz||0))||(b.time-a.time)).slice(0,40);
+  for(const s of signals)if(s.hot||(S.set.early&&(s.score>=S.set.minScore||s.buzz>=S.set.viral)))alertSig(s);
 }
 
 /* ---------- Darstellung ---------- */
@@ -371,7 +410,7 @@ function scoreBar(s){const w=Math.min(100,Math.abs(s)*10);return `<div class="ba
 function liveLine(l){if(!l)return '';return `<span class="num">${fmtP(l.p)}</span>${l.ch5!=null?` · 5m <span class="num ${cls(l.ch5)}">${pct(l.ch5)}</span>`:''}${l.ch1!=null?` · 1h <span class="num ${cls(l.ch1)}">${pct(l.ch1)}</span>`:''}${l.ch24!=null?` · 24h <span class="num ${cls(l.ch24)}">${pct(l.ch24)}</span>`:''}${l.liq?` · Liq ${fmtK(l.liq)}`:''}${l.mc?` · MC ${fmtK(l.mc)}`:''}`}
 function sigCard(s){
   return `<div class="card ${s.hot?'hot':'early'}">
-    <div class="row"><span class="sym">${esc(s.sym)}</span><span class="tag ${s.hot?'hot':'early'}">${s.hot?'Steigt':'Frühsignal'}</span>${s.neu?'<span class="tag">neu entdeckt</span>':''}<span class="num ${cls(s.move)}" style="margin-left:auto;font-weight:600">${s.move==null?'Kurs fehlt':pct(s.move)}</span></div>
+    <div class="row"><span class="sym">${esc(s.sym)}</span><span class="tag ${s.hot?'hot':'early'}">${s.hot?'Steigt':'Frühsignal'}</span>${s.buzz>=S.set.viral?`<span class="tag hot">Viral · ${s.buzz} Accounts</span>`:''}${s.neu?'<span class="tag">neu entdeckt</span>':''}<span class="num ${cls(s.move)}" style="margin-left:auto;font-weight:600">${s.move==null?'Kurs fehlt':pct(s.move)}</span></div>
     <div class="meta" style="margin-top:4px">${liveLine(s.live)}</div>
     <div class="ttl"><a href="${esc(safeUrl(s.url))}" target="_blank" rel="noopener">${esc(s.title)}</a></div>
     <div class="meta">${esc(s.src)} · ${ago(s.time)}${s.score?` · Score ${s.score>0?'+':''}${s.score}`:''}</div>
@@ -385,7 +424,7 @@ function render(){
   $('sigList').innerHTML=signals.length?signals.map(sigCard).join(''):'<div class="empty">Noch keine Signale. Bullishe News zu deiner Watchlist oder zu $Cashtags erscheinen hier.</div>';
   $('hypeList').innerHTML=!S.set.hype?'<div class="empty">Hype-Radar ist aus.</div>':hype.length?hype.map(h=>`<div class="card"><div class="row"><span class="sym">${esc(h.sym)}</span><span class="tag">${esc(h.chain)}</span><span class="num ${cls(h.ch5)}" style="margin-left:auto;font-weight:600">5m ${pct(h.ch5)}</span></div><div class="meta" style="margin-top:4px">${esc(h.name)} · ${liveLine(h)}</div><div class="acts"><a class="btn buy" href="${esc(fomoToken(h.chain,h.addr))}" target="_blank" rel="noopener">Bei FOMO kaufen</a><a class="btn sm" href="${esc(safeUrl(h.url))}" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;text-decoration:none;color:var(--ink)">Chart</a><button class="btn sm" data-copy="${esc(h.addr)}">Adresse kopieren</button></div></div>`).join(''):'<div class="empty">Gerade keine beworbenen Token über deiner Liquiditäts-Grenze.</div>';
   const f=$('fNews').value;
-  const list=news.filter(n=>f==='all'||(f==='bull'&&n.score>0)||(f==='bear'&&n.score<0)||(f==='match'&&n.matches.length)).slice(0,120);
+  const list=news.filter(n=>f==='all'||(f==='bull'&&n.score>0)||(f==='bear'&&n.score<0)||(f==='match'&&n.matches.length)||(f==='x'&&n.tweet)).slice(0,120);
   $('newsCount').textContent=`${news.length} in 24 Std`;
   $('newsList').innerHTML=list.length?list.map(n=>`<div class="card"><div class="row"><span class="tag">${esc(n.src)}</span>${n.matches.map(id=>{const w=S.watch.find(x=>x.id===id);return w?`<span class="tag early">${esc(w.sym)}</span>`:''}).join('')}${n.tags.slice(0,4).map(t=>`<span class="tag">$${esc(t)}</span>`).join('')}<span class="num ${cls(n.score)}" style="margin-left:auto">${n.score>0?'+':''}${n.score}</span></div><div class="ttl"><a href="${esc(safeUrl(n.url))}" target="_blank" rel="noopener">${esc(n.title)}</a></div><div class="meta">${ago(n.time)}${n.why?' · '+esc(n.why):''}</div></div>`).join(''):'<div class="empty">Keine News für diesen Filter.</div>';
   $('watchList').innerHTML=S.watch.map(w=>{const l=live[w.id];const mv=momentum(w);return `<div class="card"><div class="row"><span class="sym">${esc(w.sym)}</span><span class="tag">${w.type==='meme'?'Meme · '+esc(w.chain):w.type==='crypto'?'Krypto':'Aktie'}</span><span class="num ${cls(mv)}" style="margin-left:auto">${S.set.window} Min ${pct(mv)}</span></div><div class="meta" style="margin-top:4px">${esc(w.name)} · ${l?liveLine(l):(w.type==='stock'&&!S.set.finnhub?'Finnhub-Key in den Einstellungen nötig':'lädt…')}</div><div class="acts"><a class="btn buy" href="${esc(buyLink(w))}" target="_blank" rel="noopener">${buyLabel(w)}</a><button class="btn sm" data-del="${esc(w.id)}">Entfernen</button></div></div>`}).join('')||'<div class="empty">Watchlist ist leer.</div>';
@@ -397,7 +436,9 @@ const SET=[
  ['minScore','number','Ab welchem News-Score','0–10. Höher = nur sehr klare bullishe News.'],
  ['minMove','number','Ab welchem Anstieg (%)','Kurs muss im Zeitfenster so viel steigen, damit „Steigt“ ausgelöst wird.'],
  ['window','number','Zeitfenster (Minuten)','Für Krypto und Aktien. Meme-Coins nutzen zusätzlich DexScreeners 5-Min-Wert.'],
- ['minLiq','number','Min. Liquidität ($)','Filtert Mini-Coins und Rugs bei neu entdeckten Token.'],
+ ['accounts','text','X-Accounts','Komma-getrennt, ohne @. Leute, die Meme-Coins posten. Werden alle 4 Min gelesen.'],
+ ['viral','number','Viral ab … Accounts','So viele verschiedene Accounts müssen denselben Coin nennen (3 Std).'],
+ ['minLiq','number','Min. Liquidität ($)','Filtert Mini-Coins und Rugs. Es zählen nur Coins auf Solana, Base, BNB und Monad – den Ketten, die FOMO handelt.'],
  ['early','checkbox','Frühsignale melden','Benachrichtigung schon, wenn die News bullish ist, bevor der Kurs steigt.'],
  ['hype','checkbox','Hype-Radar','DexScreener-Boosts scannen.'],
  ['sound','checkbox','Ton bei Alarm',''],
@@ -417,8 +458,8 @@ $('bAdd').addEventListener('click',async()=>{
   try{
     if(type==='meme'){
       const j=await getJSON('https://api.dexscreener.com/latest/dex/search?q='+encodeURIComponent(v));
-      const p=(j.pairs||[]).filter(x=>x.baseToken.address===v||x.baseToken.symbol.toUpperCase()===v.toUpperCase()).sort((a,b)=>(b.liquidity?.usd||0)-(a.liquidity?.usd||0))[0];
-      if(!p)throw new Error('Token nicht gefunden');
+      const p=(j.pairs||[]).filter(x=>FOMO_CHAINS.includes(x.chainId)).filter(x=>x.baseToken.address===v||x.baseToken.symbol.toUpperCase()===v.toUpperCase()).sort((a,b)=>(b.liquidity?.usd||0)-(a.liquidity?.usd||0))[0];
+      if(!p)throw new Error('Nicht gefunden oder nicht bei FOMO handelbar (nur Solana, Base, BNB, Monad)');
       S.watch.push({id:'m-'+p.baseToken.address,type,sym:p.baseToken.symbol.toUpperCase(),name:p.baseToken.name,chain:p.chainId,addr:p.baseToken.address});
     }else if(type==='crypto'){
       const j=await getJSON('https://api.coingecko.com/api/v3/search?query='+encodeURIComponent(v));const c=(j.coins||[])[0];
@@ -441,13 +482,14 @@ $('bPaste').addEventListener('click',async()=>{
   let v=$('pasteTxt').value.trim();const out=$('pasteOut');if(!v)return;out.innerHTML='<p class="meta">Analysiere…</p>';
   try{
     if(/^https:\/\/(x|twitter)\.com\//.test(v))v=await oembed(v);
-    const n=analyze({id:'paste-'+Date.now(),src:'Eingefügt',title:v.slice(0,200),text:v.slice(200),url:'',time:Date.now()});
+    const n=analyze({id:'paste-'+Date.now(),src:'Eingefügt',title:v.slice(0,200),text:v.slice(200),url:'',time:Date.now(),tweet:true});
     await claudeRate([n]);
     const hits=[];
     for(const id of n.matches){const w=S.watch.find(x=>x.id===id);if(w)hits.push({sym:w.sym,l:live[w.id],mv:momentum(w),buy:buyLink(w),label:buyLabel(w),addr:w.addr})}
     for(const t of n.tags){if(S.watch.some(w=>w.sym===t))continue;const r=await resolveTag(t);if(r)hits.push({sym:t,l:r,mv:r.ch5,buy:fomoToken(r.chain,r.addr),label:'Bei FOMO kaufen',addr:r.addr})}
+    for(const a of n.addrs){const r=await resolveAddr(a);if(r)hits.push({sym:r.sym,l:r,mv:r.ch5,buy:fomoToken(r.chain,r.addr),label:'Bei FOMO kaufen',addr:r.addr})}
     const verdict=n.score>=S.set.minScore?'<span class="tag hot">bullish</span>':n.score<=-S.set.minScore?'<span class="tag" style="background:var(--dn);color:#fff;border-color:var(--dn)">bearish</span>':'<span class="tag">neutral</span>';
-    out.innerHTML=`<div style="margin-top:12px"><div class="row">${verdict}<span class="num ${cls(n.score)}">Score ${n.score>0?'+':''}${n.score}</span></div><p class="meta" style="margin:6px 0">${esc(v.slice(0,280))}</p>${n.why?`<div class="why">${esc(n.why)}</div>`:''}${scoreBar(n.score)}${hits.length?hits.map(h=>`<div class="card" style="margin-top:10px"><div class="row"><span class="sym">${esc(h.sym)}</span><span class="num ${cls(h.mv)}" style="margin-left:auto">${pct(h.mv)}</span></div><div class="meta">${liveLine(h.l)}</div><div class="acts"><a class="btn buy" href="${esc(h.buy)}" target="_blank" rel="noopener">${esc(h.label)}</a>${h.addr?`<button class="btn sm" data-copy="${esc(h.addr)}">Adresse kopieren</button>`:''}</div></div>`).join(''):'<p class="meta">Kein handelbarer Token erkannt. Tipp: Cashtags wie $WIF oder Watchlist-Namen werden erkannt.</p>'}</div>`;
+    out.innerHTML=`<div style="margin-top:12px"><div class="row">${verdict}<span class="num ${cls(n.score)}">Score ${n.score>0?'+':''}${n.score}</span></div><p class="meta" style="margin:6px 0">${esc(v.slice(0,280))}</p>${n.why?`<div class="why">${esc(n.why)}</div>`:''}${scoreBar(n.score)}${hits.length?hits.map(h=>`<div class="card" style="margin-top:10px"><div class="row"><span class="sym">${esc(h.sym)}</span><span class="num ${cls(h.mv)}" style="margin-left:auto">${pct(h.mv)}</span></div><div class="meta">${liveLine(h.l)}</div><div class="acts"><a class="btn buy" href="${esc(h.buy)}" target="_blank" rel="noopener">${esc(h.label)}</a>${h.addr?`<button class="btn sm" data-copy="${esc(h.addr)}">Adresse kopieren</button>`:''}</div></div>`).join(''):'<p class="meta">Kein handelbarer Token erkannt. Erkannt werden Cashtags wie $WIF, Contract-Adressen und Watchlist-Namen – nur Coins auf FOMO-Ketten.</p>'}</div>`;
   }catch(e){out.innerHTML=`<p class="meta">${esc(e.message||'Fehler')}</p>`}
 });
 
