@@ -85,6 +85,8 @@ section.act{display:block}
 .empty{color:var(--mut);text-align:center;padding:30px 10px;border:1px dashed var(--line);border-radius:16px}
 .paste textarea{width:100%;min-height:90px;border-radius:12px;border:1px solid var(--line);background:var(--card);padding:12px;resize:vertical}
 .disc{color:var(--mut);font-size:13px;margin:14px 0}
+.xl{display:flex;gap:8px;flex-wrap:wrap}.xl a{color:var(--ink);text-decoration:none;display:inline-flex;align-items:center}
+.tw{border-top:1px solid var(--line);padding:10px 0}.tw:first-child{border:0}.tw p{margin:2px 0 6px}
 </style>
 
 <main class="wrap">
@@ -94,6 +96,10 @@ section.act{display:block}
     <textarea id="pasteTxt" placeholder="Tweet-Text oder x.com-Link einfügen …"></textarea>
     <div class="acts"><button class="btn pri" id="bPaste">Analysieren</button></div>
     <div id="pasteOut"></div>
+    <div class="meta" style="margin:14px 0 6px">Accounts für FOMO-Coins – tippen öffnet das X-Profil</div>
+    <div class="xl" id="xLinks"></div>
+    <div class="meta" style="margin:14px 0 6px">Neueste Tweets dieser Accounts</div>
+    <div id="xLatest"><p class="meta">Lädt…</p></div>
   </div>
   <div class="h2"><h2>Signale</h2><span id="sigCount">–</span></div>
   <div id="sigList"><div class="empty">Noch keine Signale. Der Tracker scannt automatisch X-Accounts, Krypto-News, Aktien-News und DexScreener.</div></div>
@@ -420,6 +426,9 @@ function sigCard(s){
   </div>`;
 }
 function render(){
+  $('xLinks').innerHTML=accounts().map(u=>`<a class="btn sm" href="https://x.com/${encodeURIComponent(u)}" target="_blank" rel="noopener">@${esc(u)}</a>`).join('')||'<p class="meta">Keine Accounts eingetragen – unter Einstellungen hinzufügen.</p>';
+  const tws=news.filter(n=>n.tweet).slice(0,8);
+  $('xLatest').innerHTML=tws.length?tws.map((n,i)=>`<div class="tw"><div class="meta"><a href="https://x.com/${encodeURIComponent(n.user)}" target="_blank" rel="noopener">@${esc(n.user)}</a> · ${ago(n.time)}${n.tags.length?' · '+n.tags.slice(0,3).map(t=>'$'+esc(t)).join(' '):''}</div><p>${esc(n.title)}</p><div class="acts" style="margin-top:0"><button class="btn sm pri" data-check="${i}">Prüfen</button><a class="btn sm" href="${esc(safeUrl(n.url))}" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;text-decoration:none;color:var(--ink)">Auf X öffnen</a></div></div>`).join(''):'<p class="meta">Noch keine Tweets geladen – kommt mit dem nächsten Scan.</p>';
   $('sigCount').textContent=signals.length?`${signals.filter(s=>s.hot).length} steigend · ${signals.filter(s=>!s.hot).length} früh`:'–';
   $('sigList').innerHTML=signals.length?signals.map(sigCard).join(''):'<div class="empty">Noch keine Signale. Bullishe News zu deiner Watchlist oder zu $Cashtags erscheinen hier.</div>';
   $('hypeList').innerHTML=!S.set.hype?'<div class="empty">Hype-Radar ist aus.</div>':hype.length?hype.map(h=>`<div class="card"><div class="row"><span class="sym">${esc(h.sym)}</span><span class="tag">${esc(h.chain)}</span><span class="num ${cls(h.ch5)}" style="margin-left:auto;font-weight:600">5m ${pct(h.ch5)}</span></div><div class="meta" style="margin-top:4px">${esc(h.name)} · ${liveLine(h)}</div><div class="acts"><a class="btn buy" href="${esc(fomoToken(h.chain,h.addr))}" target="_blank" rel="noopener">Bei FOMO kaufen</a><a class="btn sm" href="${esc(safeUrl(h.url))}" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;text-decoration:none;color:var(--ink)">Chart</a><button class="btn sm" data-copy="${esc(h.addr)}">Adresse kopieren</button></div></div>`).join(''):'<div class="empty">Gerade keine beworbenen Token über deiner Liquiditäts-Grenze.</div>';
@@ -447,7 +456,7 @@ const SET=[
 ];
 function renderSet(){
   $('setBox').innerHTML='<div class="set">'+SET.map(([k,t,l,h])=>`<label><span>${l}${h?`<small>${h}</small>`:''}</span><input id="s-${k}" type="${t}" ${t==='checkbox'?(S.set[k]?'checked':''):`value="${esc(S.set[k])}"`} autocomplete="off"></label>`).join('')+'</div>';
-  for(const[k,t]of SET)$('s-'+k).addEventListener('change',e=>{S.set[k]=t==='checkbox'?e.target.checked:t==='number'?Number(e.target.value):e.target.value.trim();save();restart();if(k==='hype'||k==='minScore'||k==='minMove')scan()});
+  for(const[k,t]of SET)$('s-'+k).addEventListener('change',e=>{S.set[k]=t==='checkbox'?e.target.checked:t==='number'?Number(e.target.value):e.target.value.trim();save();restart();render();if(k==='hype'||k==='minScore'||k==='minMove')scan()});
 }
 
 /* ---------- Watchlist hinzufügen ---------- */
@@ -496,6 +505,7 @@ $('bPaste').addEventListener('click',async()=>{
 /* ---------- Bedienung ---------- */
 document.addEventListener('click',async e=>{
   const c=e.target.closest('[data-copy]');if(c){try{await navigator.clipboard.writeText(c.dataset.copy);c.textContent='Kopiert'}catch(x){c.textContent=c.dataset.copy}}
+  const ck=e.target.closest('[data-check]');if(ck){const n=news.filter(x=>x.tweet)[+ck.dataset.check];if(n){$('pasteTxt').value=n.title;$('bPaste').click();$('pasteTxt').scrollIntoView({behavior:'smooth',block:'center'})}}
   const d=e.target.closest('[data-del]');if(d){S.watch=S.watch.filter(w=>w.id!==d.dataset.del);save();render()}
   const t=e.target.closest('nav button');if(t){document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('act',b===t));document.querySelectorAll('main section').forEach(s=>s.classList.toggle('act',s.id==='t-'+t.dataset.t));window.scrollTo(0,0);if(t.dataset.t==='sig'){unread=0;$('nb').hidden=true;document.title='Newsjäger'}}
   if(!actx&&S.set.sound){try{actx=new AudioContext()}catch(x){}}
