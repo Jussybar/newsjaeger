@@ -96,7 +96,7 @@ section.act{display:block}
     <div id="pasteOut"></div>
   </div>
   <div class="h2"><h2>Signale</h2><span id="sigCount">–</span></div>
-  <div id="sigList"><div class="empty">Noch keine Signale. Der Tracker scannt automatisch News, Reddit und DexScreener.</div></div>
+  <div id="sigList"><div class="empty">Noch keine Signale. Der Tracker scannt automatisch Krypto-News, Aktien-News und DexScreener.</div></div>
   <div class="h2"><h2>Hype-Radar</h2><span>DexScreener-Boosts, nach 5-Min-Anstieg</span></div>
   <div id="hypeList"><div class="empty">Lädt…</div></div>
 </section>
@@ -177,16 +177,8 @@ const ago=t=>{const m=Math.round((Date.now()-t)/60000);return m<1?'gerade':m<60?
 const fmtP=p=>p==null?'–':p>=1?'$'+p.toLocaleString('de-DE',{maximumFractionDigits:2}):'$'+Number(p).toPrecision(4);
 const fmtK=v=>v==null?'–':v>=1e6?'$'+(v/1e6).toFixed(1)+' Mio':v>=1e3?'$'+(v/1e3).toFixed(0)+'k':'$'+Math.round(v);
 
-const proxies=[u=>u,u=>'https://api.allorigins.win/raw?url='+encodeURIComponent(u),u=>'https://corsproxy.io/?url='+encodeURIComponent(u)];
-const hostPx={};
-async function getText(url){
-  const h=new URL(url).host;const start=hostPx[h]||0;
-  for(let i=0;i<proxies.length;i++){
-    const k=(start+i)%proxies.length;
-    try{const r=await fetch(proxies[k](url),{cache:'no-store'});if(!r.ok)throw 0;const t=await r.text();if(!t)throw 0;hostPx[h]=k;return t}catch(e){}
-  }
-  throw new Error('nicht erreichbar: '+h);
-}
+async function getText(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);return r.text()}
+const plain=html=>{try{return new DOMParser().parseFromString(String(html||''),'text/html').body.textContent||''}catch(e){return ''}};
 const getJSON=async u=>JSON.parse(await getText(u));
 
 /* ---------- FOMO-Links ---------- */
@@ -246,26 +238,28 @@ const FEEDS=[
   ['Cointelegraph','https://cointelegraph.com/rss'],
   ['CoinDesk','https://www.coindesk.com/arc/outboundfeeds/rss/'],
   ['Decrypt','https://decrypt.co/feed'],
+  ['The Block','https://www.theblock.co/rss.xml'],
+  ['CryptoSlate','https://cryptoslate.com/feed/'],
+  ['NewsBTC','https://www.newsbtc.com/feed/'],
+  ['Bitcoin Magazine','https://bitcoinmagazine.com/.rss/full/'],
 ];
-function parseRSS(xml,src){
-  const d=new DOMParser().parseFromString(xml,'text/xml');
-  return [...d.querySelectorAll('item')].slice(0,40).map(it=>{
-    const g=s=>it.querySelector(s)?.textContent||'';
-    const div=document.createElement('div');div.innerHTML=g('description');
-    return{id:g('link')||g('title'),src,title:g('title').trim(),text:(div.textContent||'').trim().slice(0,400),url:g('link').trim(),time:Date.parse(g('pubDate'))||Date.now()};
-  });
+async function rss(url,src){
+  const j=await getJSON('https://api.rss2json.com/v1/api.json?rss_url='+encodeURIComponent(url));
+  if(j.status!=='ok')throw new Error(j.message||'Feed-Fehler');
+  return (j.items||[]).map(it=>({id:it.link||it.title,src,title:plain(it.title).trim(),text:plain(it.description).trim().slice(0,400),url:it.link||'',time:Date.parse(String(it.pubDate||'').replace(' ','T')+'Z')||Date.now()}));
 }
+let lastNews=0;
 async function fetchNews(){
-  const jobs=FEEDS.map(([n,u])=>getText(u).then(x=>parseRSS(x,n)));
-  for(const w of S.watch){
-    const q=w.type==='stock'?`${w.sym} stock`:w.type==='meme'?`${w.sym} ${w.name} crypto`:`${w.name} crypto`;
-    jobs.push(getText(`https://news.google.com/rss/search?q=${encodeURIComponent(q+' when:1d')}&hl=en-US&gl=US&ceid=US:en`).then(x=>parseRSS(x,'Google News').slice(0,10)));
-    if(w.type==='stock'&&S.set.finnhub){
+  if(Date.now()-lastNews<24e4)return [];
+  lastNews=Date.now();
+  const jobs=FEEDS.map(([n,u])=>rss(u,n));
+  for(const w of S.watch.filter(x=>x.type==='stock')){
+    jobs.push(rss(`https://feeds.finance.yahoo.com/rss/2.0/headline?s=${encodeURIComponent(w.sym)}&region=US&lang=en-US`,'Yahoo Finance · '+w.sym));
+    if(S.set.finnhub){
       const to=new Date(),fr=new Date(Date.now()-864e5),d=x=>`${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,'0')}-${String(x.getDate()).padStart(2,'0')}`;
       jobs.push(getJSON(`https://finnhub.io/api/v1/company-news?symbol=${w.sym}&from=${d(fr)}&to=${d(to)}&token=${S.set.finnhub}`).then(a=>(a||[]).slice(0,10).map(x=>({id:x.url,src:'Finnhub · '+x.source,title:x.headline,text:x.summary||'',url:x.url,time:x.datetime*1000}))));
     }
   }
-  jobs.push(getJSON('https://www.reddit.com/r/CryptoCurrency+solana+memecoins+SatoshiStreetBets+wallstreetbets/new.json?limit=60').then(j=>j.data.children.map(c=>c.data).map(p=>({id:'rd-'+p.id,src:'Reddit · r/'+p.subreddit,title:p.title,text:(p.selftext||'').slice(0,400),url:'https://www.reddit.com'+p.permalink,time:p.created_utc*1000}))));
   const res=await Promise.allSettled(jobs);
   return res.flatMap(r=>r.status==='fulfilled'?r.value:[]);
 }
@@ -399,7 +393,7 @@ function render(){
 
 /* ---------- Einstellungen ---------- */
 const SET=[
- ['interval','number','Scan-Intervall (Sekunden)','Wie oft News und Kurse geladen werden. Unter 30 s blocken die Gratis-APIs.'],
+ ['interval','number','Scan-Intervall (Sekunden)','Wie oft Kurse geladen werden (News alle 4 Min). Minimum 30 s.'],
  ['minScore','number','Ab welchem News-Score','0–10. Höher = nur sehr klare bullishe News.'],
  ['minMove','number','Ab welchem Anstieg (%)','Kurs muss im Zeitfenster so viel steigen, damit „Steigt“ ausgelöst wird.'],
  ['window','number','Zeitfenster (Minuten)','Für Krypto und Aktien. Meme-Coins nutzen zusätzlich DexScreeners 5-Min-Wert.'],
@@ -441,7 +435,7 @@ $('bAdd').addEventListener('click',async()=>{
 /* ---------- Tweet einfügen ---------- */
 function oembed(url){return new Promise((res,rej)=>{const cb='cb'+Date.now();const s=document.createElement('script');const t=setTimeout(()=>{rej(new Error('Tweet nicht ladbar'));cleanup()},8000);
   function cleanup(){clearTimeout(t);delete window[cb];s.remove()}
-  window[cb]=d=>{cleanup();const div=document.createElement('div');div.innerHTML=d.html||'';const p=div.querySelector('p');res((p?p.textContent:div.textContent)+' — '+(d.author_name||''))};
+  window[cb]=d=>{cleanup();let t='';try{const doc=new DOMParser().parseFromString(String(d.html||''),'text/html');const p=doc.querySelector('p');t=(p||doc.body).textContent}catch(e){}res(t+' — '+(d.author_name||''))};
   s.src='https://publish.twitter.com/oembed?omit_script=1&dnt=1&callback='+cb+'&url='+encodeURIComponent(url.replace('x.com/','twitter.com/'));document.body.appendChild(s)})}
 $('bPaste').addEventListener('click',async()=>{
   let v=$('pasteTxt').value.trim();const out=$('pasteOut');if(!v)return;out.innerHTML='<p class="meta">Analysiere…</p>';
@@ -465,7 +459,7 @@ document.addEventListener('click',async e=>{
   if(!actx&&S.set.sound){try{actx=new AudioContext()}catch(x){}}
 });
 $('fNews').addEventListener('change',render);
-$('bScan').addEventListener('click',scan);
+$('bScan').addEventListener('click',()=>{lastNews=0;scan()});
 function notifBtn(){const b=$('bNotif');if(!('Notification' in window)){b.textContent='Benachrichtigungen: nur als Home-App';return}b.textContent=Notification.permission==='granted'?'Benachrichtigungen aktiv':'Benachrichtigungen an';b.classList.toggle('pri',Notification.permission!=='granted')}
 $('bNotif').addEventListener('click',async()=>{if('Notification' in window){await Notification.requestPermission();notifBtn();if(Notification.permission==='granted')new Notification('Newsjäger aktiv',{body:'Du bekommst hier Alarme, solange die Seite offen ist.'})}});
 let lock=null;
